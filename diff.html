@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>8-Player Dealer (3 Decks + Die)</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 24px; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+    button { padding: 10px 14px; border-radius: 10px; border: 1px solid #ccc; background: #fff; cursor: pointer; }
+    button:active { transform: translateY(1px); }
+    button[disabled] { opacity: .45; cursor: not-allowed; }
+    .grid { margin-top: 16px; display: grid; grid-template-columns: repeat(4, minmax(220px, 1fr)); gap: 12px; }
+    .card {
+      border: 1px solid #ddd; border-radius: 14px; padding: 14px;
+      box-shadow: 0 1px 6px rgba(0,0,0,.06);
+      cursor: pointer; user-select: none;
+      min-height: 92px;
+      display: flex; flex-direction: column; justify-content: space-between;
+    }
+    .card:hover { border-color: #bbb; }
+    .title { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+    .player { font-weight: 700; display:flex; gap:8px; align-items:center; min-width: 0; }
+    .playerName {
+      display:inline-block;
+      max-width: 140px;
+      overflow:hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      border-radius: 8px;
+      padding: 4px 8px;
+    }
+    .playerName:hover { background:#f2f2f2; }
+    .editHint { font-size: 11px; color:#777; }
+    .count { color: #555; font-variant-numeric: tabular-nums; }
+    .face {
+      font-size: 28px; font-weight: 800; letter-spacing: .5px;
+      display: flex; align-items: center; justify-content: center;
+      padding: 12px 8px; border-radius: 12px;
+      background: #f6f6f6;
+      min-height: 44px;
+    }
+    .panel {
+      border: 1px solid #ddd; border-radius: 14px; padding: 14px;
+      box-shadow: 0 1px 6px rgba(0,0,0,.06);
+      background: #fff;
+      min-width: 260px;
+    }
+    .panel h3 { margin: 0 0 10px 0; font-size: 14px; color: #333; }
+    .panel .big { font-size: 26px; font-weight: 800; background:#f6f6f6; border-radius: 12px; padding: 10px; text-align:center; }
+    .panel .meta { margin-top: 8px; color:#555; font-size: 13px; display:flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .panel .meta button { padding: 8px 12px; border-radius: 10px; }
+    .hint { color: #666; font-size: 13px; margin-top: 10px; line-height: 1.35; }
+    .log { margin-top: 14px; color: #444; font-size: 13px; }
+    .muted { color: #777; }
+    .nameInput {
+      font: inherit;
+      font-weight: 700;
+      border: 1px solid #ccc;
+      border-radius: 8px;
+      padding: 4px 8px;
+      width: 160px;
+      max-width: 100%;
+      outline: none;
+    }
+    @media (max-width: 900px) { .grid { grid-template-columns: repeat(2, minmax(220px, 1fr)); } }
+    @media (max-width: 520px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="row">
+    <button id="dealBtn">Shuffle & Deal</button>
+    <button id="resetRevealBtn">Hide All Revealed</button>
+    <button id="drawDiscardBtn">Draw & Discard</button>
+    <button id="undoBtn" disabled>Undo Last</button>
+    <button id="resetNamesBtn">Reset Names</button>
+    <div class="muted">3 decks • 8 players • 13 cards each • Ace low • + Die</div>
+  </div>
+
+  <div class="row" style="margin-top:12px;">
+    <div class="panel">
+      <h3>Draw Deck</h3>
+      <div id="drawTop" class="big">Hidden</div>
+      <div class="meta">
+        <div>Remaining</div>
+        <div id="drawCount">0</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h3>Discard Pile (top card)</h3>
+      <div id="discardTop" class="big">Empty</div>
+      <div class="meta">
+        <div>Total</div>
+        <div id="discardCount">0</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h3>Die Roll</h3>
+      <div id="dieCurrent" class="big">–</div>
+      <div class="meta">
+        <button id="rollDieBtn">Roll Die</button>
+        <div id="diePrevious" class="muted">Prev: –</div>
+      </div>
+    </div>
+
+    <div class="hint" style="max-width: 520px;">
+      Players: click tile → <b>reveal</b> top card, click again → <b>discard</b>.
+      <br />
+      Draw deck: click <b>Draw & Discard</b> to burn the top card straight to the discard pile.
+      <br />
+      Die: click <b>Roll Die</b> (1–6). Rolls do not affect undo.
+      <br />
+      <span class="muted">Tip: click a player name to edit it (saved locally).</span>
+    </div>
+  </div>
+
+  <div id="grid" class="grid"></div>
+  <div id="log" class="log"></div>
+
+<script>
+(() => {
+  const suits = ["♠", "♥", "♦", "♣"];
+
+  // Ace LOWEST: A=1 ... K=13
+  const ranks = ["A","2","3","4","5","6","7","8","9","10","J","Q","K"];
+  const rankValue = Object.fromEntries(ranks.map((r, i) => [r, i + 1]));
+
+  const N_PLAYERS = 8;
+  const CARDS_PER = 13;
+  const N_DECKS = 3;
+  const STORAGE_KEY = "dealer_player_names_v1";
+
+  function makeDecks(nDecks) {
+    const deck = [];
+    for (let d = 0; d < nDecks; d++) {
+      for (const suit of suits) {
+        for (const rank of ranks) {
+          deck.push({ rank, suit, id: `${d}-${rank}-${suit}` });
+        }
+      }
+    }
+    return deck;
+  }
+
+  function shuffle(deck) {
+    for (let i = deck.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [deck[i], deck[j]] = [deck[j], deck[i]];
+    }
+    return deck;
+  }
+
+  function sortHandByRankDesc(hand) {
+    hand.sort((a, b) => rankValue[b.rank] - rankValue[a.rank]);
+  }
+
+  function defaultNames() {
+    return Array.from({ length: N_PLAYERS }, (_, i) => `Player ${i + 1}`);
+  }
+
+  function loadNames() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return defaultNames();
+      const arr = JSON.parse(raw);
+      if (!Array.isArray(arr) || arr.length !== N_PLAYERS) return defaultNames();
+      return arr.map((x, i) => (typeof x === "string" && x.trim()) ? x.trim() : `Player ${i+1}`);
+    } catch {
+      return defaultNames();
+    }
+  }
+
+  function saveNames(names) {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(names));
+  }
+
+  function cardToString(card) { return `${card.rank}${card.suit}`; }
+
+  // undoStack entries:
+  //  { type:"player_discard", playerIndex, card }
+  //  { type:"draw_discard", card }
+  let state = {
+    names: loadNames(),
+    hands: [],
+    revealed: Array(N_PLAYERS).fill(false),
+    drawDeck: [],
+    discardPile: [],
+    undoStack: [],
+    die: { current: null, previous: null }
+  };
+
+  const grid = document.getElementById("grid");
+  const log = document.getElementById("log");
+  const dealBtn = document.getElementById("dealBtn");
+  const resetRevealBtn = document.getElementById("resetRevealBtn");
+  const drawDiscardBtn = document.getElementById("drawDiscardBtn");
+  const undoBtn = document.getElementById("undoBtn");
+  const resetNamesBtn = document.getElementById("resetNamesBtn");
+
+  const drawTopEl = document.getElementById("drawTop");
+  const drawCountEl = document.getElementById("drawCount");
+  const discardTopEl = document.getElementById("discardTop");
+  const discardCountEl = document.getElementById("discardCount");
+
+  const rollDieBtn = document.getElementById("rollDieBtn");
+  const dieCurrentEl = document.getElementById("dieCurrent");
+  const diePreviousEl = document.getElementById("diePrevious");
+
+  function setLog(msg) { log.textContent = msg; }
+
+  function topCardForPlayer(i) {
+    const hand = state.hands[i] || [];
+    return hand.length ? hand[0] : null;
+  }
+
+  function updatePilesUI() {
+    drawTopEl.textContent = state.drawDeck.length ? "Hidden" : "Empty";
+    drawCountEl.textContent = String(state.drawDeck.length);
+    drawDiscardBtn.disabled = state.drawDeck.length === 0;
+
+    const top = state.discardPile.length ? state.discardPile[state.discardPile.length - 1] : null;
+    discardTopEl.textContent = top ? cardToString(top) : "Empty";
+    discardCountEl.textContent = String(state.discardPile.length);
+
+    undoBtn.disabled = state.undoStack.length === 0;
+
+    dieCurrentEl.textContent = state.die.current ?? "–";
+    diePreviousEl.textContent = "Prev: " + (state.die.previous ?? "–");
+  }
+
+  function beginEditName(i, containerEl) {
+    const current = state.names[i] || `Player ${i + 1}`;
+    const input = document.createElement("input");
+    input.className = "nameInput";
+    input.value = current;
+
+    input.addEventListener("click", (e) => e.stopPropagation());
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") input.blur();
+      if (e.key === "Escape") { input.value = current; input.blur(); }
+    });
+
+    input.addEventListener("blur", () => {
+      const next = input.value.trim() || `Player ${i + 1}`;
+      state.names[i] = next;
+      saveNames(state.names);
+      render();
+      setLog(`Renamed to "${next}".`);
+    });
+
+    containerEl.replaceChildren(input);
+    input.focus();
+    input.select();
+  }
+
+  function render() {
+    grid.innerHTML = "";
+
+    for (let i = 0; i < N_PLAYERS; i++) {
+      const hand = state.hands[i] || [];
+      const isRevealed = state.revealed[i];
+      const top = topCardForPlayer(i);
+
+      const tile = document.createElement("div");
+      tile.className = "card";
+      tile.setAttribute("role", "button");
+      tile.setAttribute("tabindex", "0");
+
+      const header = document.createElement("div");
+      header.className = "title";
+
+      const nameWrap = document.createElement("div");
+      nameWrap.className = "player";
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "playerName";
+      nameEl.textContent = state.names[i] || `Player ${i + 1}`;
+      nameEl.title = "Click to edit name";
+      nameEl.addEventListener("click", (e) => {
+        e.stopPropagation();
+        beginEditName(i, nameWrap);
+      });
+
+      const hintEl = document.createElement("span");
+      hintEl.className = "editHint";
+      hintEl.textContent = "edit";
+
+      nameWrap.appendChild(nameEl);
+      nameWrap.appendChild(hintEl);
+
+      const count = document.createElement("div");
+      count.className = "count";
+      count.textContent = `${hand.length} card${hand.length === 1 ? "" : "s"}`;
+
+      header.appendChild(nameWrap);
+      header.appendChild(count);
+
+      const face = document.createElement("div");
+      face.className = "face";
+
+      if (!hand.length) face.textContent = "Empty";
+      else if (!isRevealed) face.textContent = "Hidden";
+      else face.textContent = top ? cardToString(top) : "Empty";
+
+      tile.appendChild(header);
+      tile.appendChild(face);
+
+      tile.addEventListener("click", () => onTileClick(i));
+      tile.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onTileClick(i); }
+      });
+
+      grid.appendChild(tile);
+    }
+
+    updatePilesUI();
+  }
+
+  function onTileClick(i) {
+    const hand = state.hands[i] || [];
+    if (hand.length === 0) {
+      state.revealed[i] = false;
+      setLog(`${state.names[i]} has no cards left.`);
+      render();
+      return;
+    }
+
+    if (!state.revealed[i]) {
+      state.revealed[i] = true;
+      setLog(`${state.names[i]} revealed ${cardToString(hand[0])}. Click again to discard.`);
+      render();
+      return;
+    }
+
+    const removed = hand.shift();
+    state.discardPile.push(removed);
+    state.undoStack.push({ type: "player_discard", playerIndex: i, card: removed });
+    state.revealed[i] = false;
+
+    setLog(`${state.names[i]} discarded ${cardToString(removed)}. (${hand.length} left)`);
+    render();
+  }
+
+  function drawAndDiscard() {
+    if (state.drawDeck.length === 0) return;
+
+    const drawn = state.drawDeck.pop();
+    state.discardPile.push(drawn);
+    state.undoStack.push({ type: "draw_discard", card: drawn });
+
+    state.revealed = Array(N_PLAYERS).fill(false);
+    setLog(`Drew & discarded ${cardToString(drawn)} from the draw deck.`);
+    render();
+  }
+
+  function undoLast() {
+    if (state.undoStack.length === 0) return;
+
+    const last = state.undoStack.pop();
+
+    const pileTop = state.discardPile[state.discardPile.length - 1];
+    if (pileTop && pileTop.id === last.card.id) state.discardPile.pop();
+    else {
+      const idx = state.discardPile.findIndex(c => c.id === last.card.id);
+      if (idx >= 0) state.discardPile.splice(idx, 1);
+    }
+
+    if (last.type === "player_discard") {
+      const hand = state.hands[last.playerIndex];
+      hand.push(last.card);
+      sortHandByRankDesc(hand);
+      setLog(`Undid: returned ${cardToString(last.card)} to ${state.names[last.playerIndex]}.`);
+    } else if (last.type === "draw_discard") {
+      state.drawDeck.push(last.card);
+      setLog(`Undid: returned ${cardToString(last.card)} to the top of the draw deck.`);
+    }
+
+    state.revealed = Array(N_PLAYERS).fill(false);
+    render();
+  }
+
+  function rollDie() {
+    const roll = Math.floor(Math.random() * 6) + 1;
+    state.die.previous = state.die.current;
+    state.die.current = roll;
+    setLog(`Die rolled: ${roll}`);
+    updatePilesUI();
+  }
+
+  function newDeal() {
+    const deck = shuffle(makeDecks(N_DECKS)); // 156 cards
+
+    const hands = Array.from({ length: N_PLAYERS }, () => []);
+
+    for (let c = 0; c < CARDS_PER; c++) {
+      for (let p = 0; p < N_PLAYERS; p++) {
+        hands[p].push(deck.pop());
+      }
+    }
+    for (const hand of hands) sortHandByRankDesc(hand);
+
+    state.hands = hands;
+    state.drawDeck = deck; // remaining 52
+    state.revealed = Array(N_PLAYERS).fill(false);
+    state.discardPile = [];
+    state.undoStack = [];
+    state.die = { current: null, previous: null };
+
+    setLog("Dealt fresh hands. Draw deck is ready.");
+    render();
+  }
+
+  // UI wiring
+  dealBtn.addEventListener("click", newDeal);
+  resetRevealBtn.addEventListener("click", () => {
+    state.revealed = Array(N_PLAYERS).fill(false);
+    setLog("All revealed cards hidden.");
+    render();
+  });
+  drawDiscardBtn.addEventListener("click", drawAndDiscard);
+  undoBtn.addEventListener("click", undoLast);
+  rollDieBtn.addEventListener("click", rollDie);
+
+  resetNamesBtn.addEventListener("click", () => {
+    state.names = defaultNames();
+    saveNames(state.names);
+    setLog("Player names reset.");
+    render();
+  });
+
+  // start
+  newDeal();
+})();
+</script>
+</body>
+</html>
